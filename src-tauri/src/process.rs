@@ -5,7 +5,7 @@ use chrono::Local;
 use process_wrap::tokio::{TokioChildWrapper, TokioCommandWrap};
 use regex::Regex;
 use serde::Serialize;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock};
@@ -13,7 +13,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpStream;
-use tokio::sync::Mutex;
+use tokio::sync::{mpsc, Mutex};
 use tokio_util::sync::CancellationToken;
 
 #[cfg(unix)]
@@ -56,9 +56,9 @@ fn now_ts() -> String {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct ProjectLogEvent {
+pub struct ProjectLogsBatchEvent {
     pub id: String,
-    pub line: LogLine,
+    pub lines: Vec<LogLine>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -104,9 +104,16 @@ impl Default for ProjectEntry {
     }
 }
 
+struct PendingLog {
+    project_id: String,
+    line: LogLine,
+}
+
 #[derive(Clone)]
 pub struct ProcessManager {
     entries: Arc<Mutex<HashMap<String, ProjectEntry>>>,
+    captured_once: Arc<Mutex<HashSet<String>>>,
+    log_tx: Arc<Mutex<Option<mpsc::UnboundedSender<PendingLog>>>>,
     store: ConfigStore,
 }
 
@@ -114,8 +121,65 @@ impl ProcessManager {
     pub fn new(store: ConfigStore) -> Self {
         Self {
             entries: Arc::new(Mutex::new(HashMap::new())),
+            captured_once: Arc::new(Mutex::new(HashSet::new())),
+            log_tx: Arc::new(Mutex::new(None)),
             store,
         }
+    }
+
+    /// Starts a lightweight background flusher that batches stdout/stderr lines
+    /// every 80ms so high-volume logs never saturate Tauri IPC or freeze the UI.
+    async fn ensure_log_flusher(&self, app: &AppHandle) -> mpsc::UnboundedSender<PendingLog> {
+        let mut guard = self.log_tx.lock().await;
+        if let Some(tx) = guard.as_ref() {
+            return tx.clone();
+        }
+        let (tx, mut rx) = mpsc::unbounded_channel::<PendingLog>();
+        let app_c = app.clone();
+        let entries_c = self.entries.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(80));
+            let mut buckets: HashMap<String, Vec<LogLine>> = HashMap::new();
+            loop {
+                tokio::select! {
+                    item = rx.recv() => {
+                        match item {
+                            Some(pending) => {
+                                buckets.entry(pending.project_id).or_default().push(pending.line);
+                                // Drain immediately available items without blocking
+                                while let Ok(more) = rx.try_recv() {
+                                    buckets.entry(more.project_id).or_default().push(more.line);
+                                }
+                            }
+                            None => break,
+                        }
+                    }
+                    _ = interval.tick() => {
+                        if buckets.is_empty() {
+                            continue;
+                        }
+                        let drained: HashMap<String, Vec<LogLine>> = std::mem::take(&mut buckets);
+                        {
+                            let mut map = entries_c.lock().await;
+                            for (pid, lines) in &drained {
+                                let entry = map.entry(pid.clone()).or_default();
+                                for line in lines {
+                                    if entry.logs.len() >= MAX_LOG_LINES {
+                                        entry.logs.pop_front();
+                                    }
+                                    entry.logs.push_back(line.clone());
+                                }
+                            }
+                        }
+                        for (id, lines) in drained {
+                            let _ = app_c.emit("project-logs-batch", ProjectLogsBatchEvent { id, lines });
+                        }
+                    }
+                }
+            }
+        });
+        *guard = Some(tx.clone());
+        tx
     }
 
     pub async fn snapshots(&self, projects: &[Project]) -> Vec<ProjectRuntimeSnapshot> {
@@ -167,21 +231,11 @@ impl ProcessManager {
             text: clean,
             stream: stream.to_string(),
         };
-        {
-            let mut map = self.entries.lock().await;
-            let entry = map.entry(project_id.to_string()).or_default();
-            if entry.logs.len() >= MAX_LOG_LINES {
-                entry.logs.pop_front();
-            }
-            entry.logs.push_back(line.clone());
-        }
-        let _ = app.emit(
-            "project-log",
-            ProjectLogEvent {
-                id: project_id.to_string(),
-                line,
-            },
-        );
+        let tx = self.ensure_log_flusher(app).await;
+        let _ = tx.send(PendingLog {
+            project_id: project_id.to_string(),
+            line,
+        });
     }
 
     async fn emit_status(&self, app: &AppHandle, project_id: &str) {
@@ -231,6 +285,16 @@ impl ProcessManager {
 
         let (program, args) = platform::shell_command(&project.command);
         let mut env_map = platform::resolved_env();
+        // Ensure Python/Node dev servers stream UTF-8 output promptly in background pipes
+        env_map
+            .entry("PYTHONUTF8".to_string())
+            .or_insert_with(|| "1".to_string());
+        env_map
+            .entry("PYTHONIOENCODING".to_string())
+            .or_insert_with(|| "utf-8".to_string());
+        env_map
+            .entry("PYTHONUNBUFFERED".to_string())
+            .or_insert_with(|| "1".to_string());
         for (k, v) in &project.env {
             env_map.insert(k.clone(), v.clone());
         }
@@ -246,10 +310,17 @@ impl ProcessManager {
 
         #[cfg(windows)]
         {
-            wrap.wrap(CreationFlags(
-                windows::Win32::System::Threading::CREATE_NO_WINDOW,
-            ));
+            // NOTE: In process-wrap 8.2.2, `spawn()` moves `self.wrappers` out via `mem::take`
+            // before calling `pre_spawn`, so `JobObject::pre_spawn` cannot read an earlier
+            // `CreationFlags` wrapper and would overwrite flags with `CREATE_SUSPENDED` alone.
+            // Wrapping `JobObject` FIRST and `CreationFlags(CREATE_NO_WINDOW | CREATE_SUSPENDED)`
+            // SECOND guarantees BOTH flags are active: hidden background execution with zero
+            // console window AND suspended startup so `JobObject::wrap_child` attaches cleanly.
             wrap.wrap(JobObject);
+            wrap.wrap(CreationFlags(
+                windows::Win32::System::Threading::CREATE_NO_WINDOW
+                    | windows::Win32::System::Threading::CREATE_SUSPENDED,
+            ));
         }
         #[cfg(unix)]
         {
@@ -358,7 +429,7 @@ impl ProcessManager {
             let cancel_wait = cancel.clone();
             tokio::spawn(async move {
                 let exit_status = loop {
-                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    tokio::time::sleep(Duration::from_millis(250)).await;
                     let mut guard = child_wait.lock().await;
                     match guard.try_wait() {
                         Ok(Some(status)) => break Some(status),
@@ -403,7 +474,7 @@ impl ProcessManager {
             });
         }
 
-        // Adaptive TCP readiness probe + optional thumbnail capture & auto-open
+        // Adaptive TCP readiness probe + gentle background snapshot capture
         {
             let mgr = self.clone();
             let app_c = app.clone();
@@ -463,11 +534,19 @@ impl ProcessManager {
                     );
                 }
 
-                // Best-effort snapshot for Hub card preview (never blocks or forces Chrome)
+                // Best-effort snapshot once per session after a short settle delay
+                // so it does not compete with initial server boot or UI interaction.
                 if became_ready && !live_url.trim().is_empty() {
-                    tokio::time::sleep(Duration::from_millis(700)).await;
-                    if cancel_probe.is_cancelled() {
+                    let should_capture = {
+                        let mut set = mgr.captured_once.lock().await;
+                        set.insert(project_c.id.clone())
+                    };
+                    if !should_capture {
                         return;
+                    }
+                    tokio::select! {
+                        _ = cancel_probe.cancelled() => return,
+                        _ = tokio::time::sleep(Duration::from_millis(2500)) => {}
                     }
                     if let Some(thumb) =
                         thumbnails::capture_thumbnail(&mgr.store, &project_c.id, &live_url).await
@@ -533,7 +612,6 @@ impl ProcessManager {
     ) -> Result<(), String> {
         self.stop_project(&app, &project.id).await?;
 
-        // Wait cleanly for port release instead of blind sleep
         if let Some(port) = project.effective_port() {
             for _ in 0..20 {
                 if TcpStream::connect(("127.0.0.1", port)).await.is_err() {

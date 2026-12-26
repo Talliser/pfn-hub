@@ -58,6 +58,9 @@ pub async fn capture_thumbnail(
     cmd.args([
         "--headless=new",
         "--disable-gpu",
+        "--disable-extensions",
+        "--disable-background-networking",
+        "--disable-sync",
         "--hide-scrollbars",
         "--no-first-run",
         "--no-default-browser-check",

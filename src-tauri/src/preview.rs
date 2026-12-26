@@ -1,4 +1,5 @@
 use crate::models::PreviewBounds;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Rect, WebviewBuilder, WebviewUrl};
 
@@ -7,6 +8,7 @@ const PREVIEW_LABEL: &str = "preview_frame";
 #[derive(Default)]
 pub struct PreviewController {
     last_url: Mutex<Option<String>>,
+    generation: AtomicU64,
 }
 
 impl PreviewController {
@@ -16,23 +18,30 @@ impl PreviewController {
         raw_url: Option<&str>,
         bounds: Option<&PreviewBounds>,
         visible: bool,
+        gen_id: u64,
     ) -> Result<(), String> {
+        let current = self.generation.load(Ordering::SeqCst);
+        if gen_id < current {
+            return Ok(());
+        }
+        self.generation.store(gen_id, Ordering::SeqCst);
+
         if !visible {
-            self.hide(app);
+            self.hide_inner(app);
             return Ok(());
         }
 
         let Some(bounds) = bounds else {
-            self.hide(app);
+            self.hide_inner(app);
             return Ok(());
         };
         if bounds.width < 32.0 || bounds.height < 32.0 {
-            self.hide(app);
+            self.hide_inner(app);
             return Ok(());
         }
 
         let Some(raw_url) = raw_url.map(str::trim).filter(|s| !s.is_empty()) else {
-            self.hide(app);
+            self.hide_inner(app);
             return Ok(());
         };
 
@@ -95,13 +104,19 @@ impl PreviewController {
         Ok(())
     }
 
-    pub fn hide(&self, app: &AppHandle) {
+    pub fn hide(&self, app: &AppHandle, gen_id: u64) {
+        self.generation.fetch_max(gen_id, Ordering::SeqCst);
+        self.hide_inner(app);
+    }
+
+    fn hide_inner(&self, app: &AppHandle) {
         if let Some(wv) = app.get_webview(PREVIEW_LABEL) {
             let _ = wv.hide();
         }
     }
 
-    pub fn destroy(&self, app: &AppHandle) {
+    pub fn destroy(&self, app: &AppHandle, gen_id: u64) {
+        self.generation.fetch_max(gen_id, Ordering::SeqCst);
         if let Some(wv) = app.get_webview(PREVIEW_LABEL) {
             let _ = wv.close();
         }

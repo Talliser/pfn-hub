@@ -58,6 +58,9 @@
   let previewResizeObserver = null;
   let previewSyncTimer = null;
   let toastTimer = null;
+  let previewGen = 0;
+  let lastPreviewKey = "";
+  let previewCreated = false;
 
   function t(key) {
     const lang = I18N.locales[state.settings.language] ? state.settings.language : "ru";
@@ -146,29 +149,45 @@
   }
 
   async function hideNativePreview() {
-    if (!isDesktop) return;
+    clearTimeout(previewSyncTimer);
+    previewGen += 1;
+    lastPreviewKey = "";
+    if (!isDesktop || !previewCreated) return;
     try {
-      await request("preview_hide");
+      await request("preview_hide", { genId: previewGen });
     } catch (_) {}
   }
 
-  function schedulePreviewSync() {
-    if (!isDesktop) return;
+  async function destroyNativePreview() {
     clearTimeout(previewSyncTimer);
-    previewSyncTimer = setTimeout(syncNativePreviewNow, 30);
+    previewGen += 1;
+    lastPreviewKey = "";
+    if (!isDesktop || !previewCreated) return;
+    previewCreated = false;
+    try {
+      await request("preview_destroy", { genId: previewGen });
+    } catch (_) {}
   }
 
-  async function syncNativePreviewNow() {
+  function schedulePreviewSync(force) {
+    if (!isDesktop) return;
+    if (force) lastPreviewKey = "";
+    clearTimeout(previewSyncTimer);
+    previewSyncTimer = setTimeout(() => syncNativePreviewNow(Boolean(force)), 24);
+  }
+
+  async function syncNativePreviewNow(force) {
     if (!isDesktop) return;
     const project = state.view === "project" ? getProject(state.selectedId) : null;
     const rt = project ? getRuntime(project.id) : null;
-    const shouldShow =
-      Boolean(project) &&
-      state.projectTab === "preview" &&
-      rt.status === "running" &&
-      !anyDialogOpen();
+    const onPreviewTab = Boolean(project) && state.projectTab === "preview" && rt.status === "running";
 
-    if (!shouldShow) {
+    if (!onPreviewTab) {
+      await destroyNativePreview();
+      return;
+    }
+
+    if (anyDialogOpen()) {
       await hideNativePreview();
       return;
     }
@@ -181,23 +200,31 @@
     }
 
     const rect = slot.getBoundingClientRect();
-    if (rect.width < 32 || rect.height < 32) {
+    const x = Math.round(rect.left);
+    const y = Math.round(rect.top);
+    const width = Math.round(rect.width);
+    const height = Math.round(rect.height);
+    if (width < 32 || height < 32) {
       await hideNativePreview();
       return;
     }
 
+    const key = `${targetUrl}|${x}|${y}|${width}|${height}|1`;
+    if (!force && key === lastPreviewKey) return;
+    lastPreviewKey = key;
+    previewGen += 1;
+    const genId = previewGen;
+
     try {
       await request("preview_sync", {
         url: targetUrl,
-        bounds: {
-          x: Math.round(rect.left),
-          y: Math.round(rect.top),
-          width: Math.round(rect.width),
-          height: Math.round(rect.height),
-        },
+        bounds: { x, y, width, height },
         visible: true,
+        genId,
       });
+      previewCreated = true;
     } catch (err) {
+      lastPreviewKey = "";
       console.error("preview_sync error:", err);
     }
   }
@@ -209,19 +236,24 @@
     }
     const slot = document.getElementById("preview-slot");
     if (!slot || typeof ResizeObserver === "undefined") return;
-    previewResizeObserver = new ResizeObserver(() => schedulePreviewSync());
+    previewResizeObserver = new ResizeObserver(() => schedulePreviewSync(false));
     previewResizeObserver.observe(slot);
   }
 
   async function setPreviewFullscreen(enabled) {
-    state.previewFullscreen = Boolean(enabled);
+    const next = Boolean(enabled);
+    if (state.previewFullscreen === next) return;
+    state.previewFullscreen = next;
+    render();
     if (isDesktop) {
       try {
-        await request("set_window_fullscreen", { fullscreen: state.previewFullscreen });
-      } catch (_) {}
+        await request("set_window_fullscreen", { fullscreen: next });
+      } catch (err) {
+        console.error("set_window_fullscreen error:", err);
+      }
+      requestAnimationFrame(() => schedulePreviewSync(true));
+      setTimeout(() => schedulePreviewSync(true), 140);
     }
-    render();
-    schedulePreviewSync();
   }
 
   async function persistSettings(patch) {
@@ -1515,10 +1547,10 @@
 
   /* ==================== DIALOGS & COMMAND PALETTE ==================== */
 
-  function openDialog(id) {
+  async function openDialog(id) {
     const dlg = document.getElementById(id);
     if (!dlg) return;
-    hideNativePreview();
+    await hideNativePreview();
     updateDialogLabels();
     if (!dlg.open) dlg.showModal();
   }
@@ -1526,11 +1558,11 @@
   function closeDialog(id) {
     const dlg = document.getElementById(id);
     if (dlg && dlg.open) dlg.close();
-    schedulePreviewSync();
+    schedulePreviewSync(true);
   }
 
-  function openCommandPalette() {
-    openDialog("dlg-cmd");
+  async function openCommandPalette() {
+    await openDialog("dlg-cmd");
     const input = document.getElementById("cmd-input");
     if (input) {
       input.value = "";
@@ -1579,14 +1611,33 @@
   }
 
   function bindGlobalHandlers() {
-    document.querySelectorAll("[data-close-dialog]").forEach((btn) => {
-      btn.addEventListener("click", () => closeDialog(btn.dataset.closeDialog));
+    // Delegated handler ensures close buttons inside dialogs always work reliably.
+    document.addEventListener("click", (e) => {
+      const closeBtn = e.target.closest("[data-close-dialog]");
+      if (closeBtn) {
+        e.preventDefault();
+        closeDialog(closeBtn.dataset.closeDialog);
+      }
     });
 
     document.querySelectorAll("dialog.modal").forEach((dlg) => {
-      dlg.addEventListener("close", () => schedulePreviewSync());
-      dlg.addEventListener("click", (e) => {
-        if (e.target === dlg) dlg.close();
+      dlg.addEventListener("close", () => schedulePreviewSync(true));
+      dlg.addEventListener("cancel", () => {
+        setTimeout(() => schedulePreviewSync(true), 0);
+      });
+      // Exact hit-test for clicks outside the dialog surface (backdrop clicks).
+      dlg.addEventListener("mousedown", (e) => {
+        if (!dlg.open) return;
+        const r = dlg.getBoundingClientRect();
+        const outside =
+          e.clientX < r.left ||
+          e.clientX > r.right ||
+          e.clientY < r.top ||
+          e.clientY > r.bottom;
+        if (outside) {
+          e.preventDefault();
+          dlg.close();
+        }
       });
     });
 
@@ -1643,17 +1694,26 @@
         e.preventDefault();
         openCommandPalette();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
-        if (state.previewFullscreen) return;
+        if (state.previewFullscreen || anyDialogOpen()) return;
         e.preventDefault();
         await persistSettings({ sidebar_collapsed: !state.settings.sidebar_collapsed });
         render();
-      } else if (e.key === "Escape" && state.previewFullscreen) {
+      } else if (e.key === "F11" && state.view === "project" && state.projectTab === "preview") {
         e.preventDefault();
-        await setPreviewFullscreen(false);
+        await setPreviewFullscreen(!state.previewFullscreen);
+      } else if (e.key === "Escape") {
+        const openDlg = document.querySelector("dialog[open]");
+        if (openDlg) {
+          e.preventDefault();
+          openDlg.close();
+        } else if (state.previewFullscreen) {
+          e.preventDefault();
+          await setPreviewFullscreen(false);
+        }
       }
     });
 
-    window.addEventListener("resize", () => schedulePreviewSync());
+    window.addEventListener("resize", () => schedulePreviewSync(false));
   }
 
   /* ==================== TAURI EVENT SUBSCRIPTIONS & BOOTSTRAP ==================== */
@@ -1673,35 +1733,55 @@
 
       await subscribe("project-status", (ev) => {
         const rt = getRuntime(ev.id);
+        const changed =
+          rt.status !== ev.status ||
+          rt.detected_url !== ev.detected_url ||
+          rt.last_error !== ev.last_error;
         rt.status = ev.status;
         rt.pid = ev.pid;
         rt.detected_url = ev.detected_url;
         rt.started_at_ms = ev.started_at_ms;
         rt.last_error = ev.last_error;
-        render();
+        if (changed) render();
       });
 
-      await subscribe("project-log", (ev) => {
+      await subscribe("project-logs-batch", (ev) => {
         const rt = getRuntime(ev.id);
-        rt.logs.push(ev.line);
-        if (rt.logs.length > 2000) rt.logs.shift();
+        const batch = ev.lines || [];
+        if (!batch.length) return;
+        for (const line of batch) {
+          rt.logs.push(line);
+        }
+        if (rt.logs.length > 2000) {
+          rt.logs.splice(0, rt.logs.length - 2000);
+        }
         if (state.view === "project" && state.selectedId === ev.id) {
           const out = document.getElementById("console-output");
           if (out) {
             const q = state.logFilter.trim().toLowerCase();
-            if (!q || ev.line.text.toLowerCase().includes(q)) {
-              const empty = out.querySelector(".log-empty");
-              if (empty) empty.remove();
+            const frag = document.createDocumentFragment();
+            let added = 0;
+            for (const line of batch) {
+              if (q && !line.text.toLowerCase().includes(q)) continue;
               const row = document.createElement("div");
               row.className = "log-row";
               const cls =
-                ev.line.stream === "stderr"
+                line.stream === "stderr"
                   ? "log-stderr"
-                  : ev.line.stream === "system"
+                  : line.stream === "system"
                     ? "log-system"
                     : "";
-              row.innerHTML = `<span class="log-ts">${esc(ev.line.ts)}</span><span class="${cls}">${esc(ev.line.text)}</span>`;
-              out.appendChild(row);
+              row.innerHTML = `<span class="log-ts">${esc(line.ts)}</span><span class="${cls}">${esc(line.text)}</span>`;
+              frag.appendChild(row);
+              added += 1;
+            }
+            if (added > 0) {
+              const empty = out.querySelector(".log-empty");
+              if (empty) empty.remove();
+              out.appendChild(frag);
+              while (out.childElementCount > 2000) {
+                out.removeChild(out.firstElementChild);
+              }
               out.scrollTop = out.scrollHeight;
             }
           }

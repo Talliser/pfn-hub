@@ -48,7 +48,10 @@ async fn bootstrap(state: State<'_, AppState>) -> Result<BootstrapPayload, Strin
 }
 
 #[tauri::command]
-fn save_project(state: State<'_, AppState>, mut project: Project) -> Result<Vec<Project>, String> {
+async fn save_project(
+    state: State<'_, AppState>,
+    mut project: Project,
+) -> Result<Vec<Project>, String> {
     if project.name.trim().is_empty() {
         return Err("Project name cannot be empty".to_string());
     }
@@ -86,7 +89,7 @@ async fn delete_project(
 }
 
 #[tauri::command]
-fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<Settings, String> {
+async fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<Settings, String> {
     let mut guard = state
         .settings
         .lock()
@@ -215,7 +218,11 @@ async fn refresh_thumbnail(
 }
 
 #[tauri::command]
-fn open_browser(app: AppHandle, state: State<'_, AppState>, url: String) -> Result<(), String> {
+async fn open_browser(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<(), String> {
     let settings = state
         .settings
         .lock()
@@ -230,17 +237,17 @@ fn open_browser(app: AppHandle, state: State<'_, AppState>, url: String) -> Resu
 }
 
 #[tauri::command]
-fn open_folder(app: AppHandle, dir: String) -> Result<(), String> {
+async fn open_folder(app: AppHandle, dir: String) -> Result<(), String> {
     platform::open_folder(&app, &dir)
 }
 
 #[tauri::command]
-fn open_terminal(dir: String) -> Result<(), String> {
+async fn open_terminal(dir: String) -> Result<(), String> {
     platform::open_terminal(&dir)
 }
 
 #[tauri::command]
-fn open_editor(dir: String) -> Result<(), String> {
+async fn open_editor(dir: String) -> Result<(), String> {
     platform::open_editor(&dir)
 }
 
@@ -260,37 +267,55 @@ async fn free_port(port: u16) -> Result<Vec<u32>, String> {
 }
 
 #[tauri::command]
-fn get_lan_qr(url: String, port: Option<u16>) -> Result<QrPayload, String> {
+async fn get_lan_qr(url: String, port: Option<u16>) -> Result<QrPayload, String> {
     qr::build_lan_qr(&url, port)
 }
 
 #[tauri::command]
-fn preview_sync(
+async fn preview_sync(
     app: AppHandle,
     state: State<'_, AppState>,
     url: Option<String>,
     bounds: Option<PreviewBounds>,
     visible: bool,
+    gen_id: u64,
 ) -> Result<(), String> {
     state
         .preview
-        .sync(&app, url.as_deref(), bounds.as_ref(), visible)
+        .sync(&app, url.as_deref(), bounds.as_ref(), visible, gen_id)
 }
 
 #[tauri::command]
-fn preview_reload(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+async fn preview_reload(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.preview.reload(&app)
 }
 
 #[tauri::command]
-fn preview_hide(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    state.preview.hide(&app);
+async fn preview_hide(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    gen_id: u64,
+) -> Result<(), String> {
+    state.preview.hide(&app, gen_id);
     Ok(())
 }
 
 #[tauri::command]
-fn set_window_fullscreen(app: AppHandle, fullscreen: bool) -> Result<(), String> {
-    if let Some(win) = app.get_window("main") {
+async fn preview_destroy(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    gen_id: u64,
+) -> Result<(), String> {
+    state.preview.destroy(&app, gen_id);
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_window_fullscreen(app: AppHandle, fullscreen: bool) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        win.set_fullscreen(fullscreen)
+            .map_err(|e| format!("Failed to toggle fullscreen: {e}"))?;
+    } else if let Some(win) = app.get_window("main") {
         win.set_fullscreen(fullscreen)
             .map_err(|e| format!("Failed to toggle fullscreen: {e}"))?;
     }
@@ -328,7 +353,7 @@ pub fn run() {
                 if let tauri::WindowEvent::CloseRequested { .. } = event {
                     let app = window.app_handle().clone();
                     let state = app.state::<AppState>();
-                    state.preview.destroy(&app);
+                    state.preview.destroy(&app, u64::MAX);
                     let procs = state.processes.clone();
                     tauri::async_runtime::block_on(async move {
                         procs.stop_all(&app).await;
@@ -359,6 +384,7 @@ pub fn run() {
             preview_sync,
             preview_reload,
             preview_hide,
+            preview_destroy,
             set_window_fullscreen,
         ])
         .run(tauri::generate_context!())
