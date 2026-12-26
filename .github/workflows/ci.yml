@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ui-checks:
+    name: UI Syntax & i18n
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check JS syntax and i18n key parity
+        run: |
+          node --check ui/i18n.js
+          node --check ui/transport.js
+          node --check ui/app.js
+          node -e '
+            const fs = require("fs");
+            const vm = require("vm");
+            const ctx = { window: {} };
+            vm.runInNewContext(fs.readFileSync("ui/i18n.js", "utf8"), ctx);
+            const { ru, en } = ctx.window.PFN_I18N.locales;
+            const rk = Object.keys(ru).sort();
+            const ek = Object.keys(en).sort();
+            if (JSON.stringify(rk) !== JSON.stringify(ek)) {
+              throw new Error("RU/EN i18n keys do not match");
+            }
+            console.log("i18n parity OK:", rk.length, "keys");
+          '
+
+  rust-check:
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri dependencies
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libgtk-3-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Check formatting
+        working-directory: src-tauri
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit tests
+        working-directory: src-tauri
+        run: cargo test

@@ -1,0 +1,37 @@
+[
+  {
+    "id": "example-vite",
+    "name": "Web App (Vite)",
+    "directory": "/path/to/your/vite-app",
+    "command": "npm run dev",
+    "url": "http://127.0.0.1:5173",
+    "port": 5173,
+    "favorite": true,
+    "env": {},
+    "quick_routes": [
+      { "label": "Home", "path": "/" },
+      { "label": "Docs", "path": "/docs" }
+    ],
+    "quick_actions": [
+      { "id": "build", "label": "Build", "command": "npm run build" },
+      { "id": "lint", "label": "Lint", "command": "npm run lint" }
+    ]
+  },
+  {
+    "id": "example-fastapi",
+    "name": "API Service (FastAPI)",
+    "directory": "/path/to/your/api-service",
+    "command": "uvicorn app.main:app --reload --port 8000",
+    "url": "http://127.0.0.1:8000/docs",
+    "port": 8000,
+    "favorite": false,
+    "env": {},
+    "quick_routes": [
+      { "label": "Swagger", "path": "/docs" },
+      { "label": "Health", "path": "/health" }
+    ],
+    "quick_actions": [
+      { "id": "test", "label": "Run tests", "command": "pytest -q" }
+    ]
+  }
+]

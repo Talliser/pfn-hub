@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PFN Hub</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script defer src="./i18n.js"></script>
+  <script defer src="./transport.js"></script>
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <div id="app" class="app-shell"></div>
+
+  <!-- Create Project Dialog -->
+  <dialog id="dlg-new-project" class="modal">
+    <form id="form-new-project" method="dialog">
+      <div class="modal-head">
+        <h2 id="dlg-new-title"></h2>
+        <button type="button" class="btn btn-icon-sm btn-ghost" data-close-dialog="dlg-new-project" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span class="field-label" data-i18n="fieldName"></span>
+          <input class="input" name="name" required autocomplete="off" />
+        </label>
+        <label class="field">
+          <span class="field-label" data-i18n="fieldDir"></span>
+          <div class="input-row">
+            <input class="input mono" name="directory" required autocomplete="off" />
+            <button type="button" class="btn btn-secondary" id="btn-pick-new-dir" data-i18n="chooseFolder"></button>
+          </div>
+        </label>
+        <label class="field">
+          <span class="field-label" data-i18n="fieldCmd"></span>
+          <input class="input mono" name="command" required placeholder="npm run dev" autocomplete="off" />
+        </label>
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label" data-i18n="fieldUrl"></span>
+            <input class="input mono" name="url" placeholder="http://127.0.0.1:5173" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span class="field-label" data-i18n="fieldPort"></span>
+            <input class="input mono" name="port" type="number" min="1" max="65535" placeholder="5173" />
+          </label>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-close-dialog="dlg-new-project" data-i18n="modalCancel"></button>
+        <button type="submit" class="btn btn-primary" data-i18n="modalCreate"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Command Palette Dialog (Ctrl+K) -->
+  <dialog id="dlg-cmd" class="modal">
+    <div class="modal-head">
+      <h2 id="dlg-cmd-title"></h2>
+      <button type="button" class="btn btn-icon-sm btn-ghost" data-close-dialog="dlg-cmd" aria-label="Close">✕</button>
+    </div>
+    <div class="modal-body">
+      <input id="cmd-input" class="input" autocomplete="off" />
+      <div id="cmd-results" class="cmd-list"></div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

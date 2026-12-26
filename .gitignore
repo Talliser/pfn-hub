@@ -1,0 +1,24 @@
+# Rust / Cargo / Tauri build artifacts
+/src-tauri/target/
+/target/
+**/*.rs.bk
+
+# Local prototype sandbox (not shipped in repository)
+/prototypes/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+.vscode/
+.idea/
+
+# Local runtime configs or secrets (never commit user paths)
+projects.json
+settings.json
+*.db
+*.sqlite
+*.sqlite3
+.env
+.env.*
