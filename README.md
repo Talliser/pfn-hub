@@ -1,26 +1,42 @@
+English | [Русский](README.ru.md)
+
 # PFN Hub
 
-Cross-platform desktop launcher for local web and backend projects, built with **Rust** and **Tauri v2**.
+A lightweight desktop hub for starting, managing, and previewing local web and backend projects — without juggling five terminal tabs every morning.
 
-Кроссплатформенный локальный хаб для быстрого запуска, управления и предпросмотра веб- и бэкенд-проектов на **Rust + Tauri v2** (Windows, macOS, Linux).
+Built with **Rust** and **Tauri v2** for **Windows**, **macOS**, and **Linux**.
 
-## Features / Возможности
+## Why I built this
 
-- **Hub with preview cards / Хаб с карточками предпросмотра**: quick start/stop, favorites filter, and cached site snapshots (captured opportunistically when a Chromium/Edge browser is already present on the system — never downloads or forces any browser).
-- **Live Preview (Beta) + Fullscreen / Живой предпросмотр (Beta) на весь экран**: native Tauri v2 child WebView navigating directly to your local server (preserves cookies, WebSocket HMR, and headers) with Desktop / Tablet / Mobile viewport switching, split console, quick routes, and fullscreen mode (`Esc` to exit).
-- **Process tree management / Управление процессами**: reliable cleanup of nested child processes (`JobObject` on Windows, process groups on macOS/Linux), 2000-line log ring buffer with ANSI stripping, automatic local URL detection, and safe restart awaiting port release.
-- **Network & Developer Tools / Сеть и инструменты**: offline LAN QR code for opening local sites on your phone, TCP port conflict inspection and freeing, Git branch/commit/dirty status, custom quick actions streaming to console, and quick launchers for Folder / Terminal / Editor.
-- **Browser choice / Выбор браузера**: open links in **System default**, **Chrome** (auto-detected with graceful fallback), or any **Custom** browser executable/command.
-- **Bilingual UI / Языки интерфейса**: Russian (`RU`) and English (`EN`), with an extensible dictionary in `ui/i18n.js` and automatic Light / Dark theme following the OS.
+When you work on several local projects (a Vite frontend, a FastAPI backend, a Django admin, a Go service), you end up repeating the same routine: open a folder, activate an environment, run the dev command, check which port got stuck, open localhost in a browser, scan the LAN IP to test on a phone.
 
-## Building from source / Сборка из исходников
+PFN Hub puts all of that into one quiet window:
+- **Project cards with snapshots** — see your projects at a glance, filter by favorites or running servers, and start or stop any project with one click.
+- **Runs in the background** — processes start quietly without popping up console windows, and stopping a project cleanly terminates the whole child process tree (`JobObject` on Windows, process groups on macOS/Linux).
+- **Live Preview (Beta) & Fullscreen** — preview your running app directly inside PFN Hub with Desktop / Tablet / Mobile widths, a collapsible bottom console, quick route buttons, and fullscreen mode (`F11` / `Esc`).
+- **Practical dev tools** — readable console logs (ANSI codes stripped, searchable), LAN QR code for opening your local site on a phone, TCP port checker + one-click port freeing, Git branch & dirty files overview, and custom quick actions (tests, migrations, builds).
+- **Your browser, your choice** — open links in your system default browser, Chrome, or any custom browser command/executable.
+- **No forced dependencies** — PFN Hub never downloads Chromium or requires Chrome to be installed. Card snapshots are captured opportunistically only if a compatible browser is already on your machine.
 
-### Prerequisites
+## Download
 
-- **Rust** (`rustup`, stable toolchain)
-- **Windows**: Microsoft C++ Build Tools (WebView2 is built into Windows 10/11)
-- **macOS**: Xcode Command Line Tools (`xcode-select --install`)
-- **Linux (Ubuntu/Debian)**:
+Prebuilt installers for Windows, macOS (Universal Apple Silicon + Intel), and Linux are available on the [Releases](https://github.com/Talliser/pfn-hub/releases) page.
+
+> **Heads up about unsigned builds**
+>
+> Release binaries are built automatically on GitHub Actions and are not signed with commercial Apple/Microsoft certificates:
+> - **Windows (SmartScreen):** click **More info → Run anyway** on the first launch.
+> - **macOS (Gatekeeper):** right-click the app → **Open**, or run:
+>   ```bash
+>   xattr -cr "/Applications/PFN Hub.app"
+>   ```
+
+## Building from source
+
+You'll need **Rust** (`rustup`, stable toolchain) plus your OS build tools:
+- **Windows:** Visual Studio Build Tools with C++ workload (WebView2 is already included in Windows 10/11).
+- **macOS:** Xcode Command Line Tools (`xcode-select --install`).
+- **Linux (Ubuntu / Debian):**
   ```bash
   sudo apt-get update
   sudo apt-get install -y \
@@ -32,7 +48,7 @@ Cross-platform desktop launcher for local web and backend projects, built with *
     libgtk-3-dev
   ```
 
-### Run & Test
+Run locally or build an installer:
 
 ```bash
 cd src-tauri
@@ -40,27 +56,32 @@ cargo test
 cargo run
 ```
 
-### Build release binary / installer
+To package a native installer (`.msi`, `.exe`, `.dmg`, `.deb`, `.AppImage`):
 
 ```bash
 cargo install tauri-cli --version "^2"
 cargo tauri build
 ```
 
-## Configuration / Конфигурация
+## Where config files live
 
-Projects and settings are stored as JSON in your OS config directory:
-- Windows: `%APPDATA%\pfn-hub\`
-- macOS: `~/Library/Application Support/pfn-hub/`
-- Linux: `~/.config/pfn-hub/`
+PFN Hub stores your projects, settings, and cached card snapshots as plain JSON and PNG files in your standard OS config folder:
+- **Windows:** `%APPDATA%\pfn-hub\`
+- **macOS:** `~/Library/Application Support/pfn-hub/`
+- **Linux:** `~/.config/pfn-hub/`
 
-See [projects.example.json](projects.example.json) for a sample project configuration.
+Check [projects.example.json](projects.example.json) if you want to see the file format.
 
-## Unsigned release builds / Неподписанные сборки
+## Keyboard shortcuts
 
-Release binaries built via GitHub Actions are not code-signed with commercial Apple/Microsoft certificates:
-- **Windows**: SmartScreen may show a warning on first launch — click **More info → Run anyway** (or build from source).
-- **macOS**: Gatekeeper may block unsigned `.app`/`.dmg` bundles — right-click → **Open**, or run `xattr -cr "/Applications/PFN Hub.app"`.
+- `Ctrl+K` / `Cmd+K` — Quick jump to any project or view
+- `Ctrl+B` / `Cmd+B` — Collapse or expand the sidebar
+- `F11` — Toggle fullscreen preview
+- `Esc` — Exit fullscreen preview or close dialogs
+
+## Languages
+
+The UI ships with **English** and **Russian**, switchable anytime in **Settings**. Adding another language only requires adding a locale block to [ui/i18n.js](ui/i18n.js).
 
 ## License
 

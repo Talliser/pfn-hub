@@ -35,8 +35,9 @@ pub fn read_cached_thumbnail(store: &ConfigStore, project_id: &str) -> Option<Ca
 }
 
 /// Optional best-effort thumbnail capture using an already-installed system browser
-/// (Edge on Windows, Chrome/Chromium/Brave if present on macOS/Linux).
-/// Never installs or requires any external browser; returns None cleanly if unavailable.
+/// (Edge/Chrome/Chromium/Brave if present). Never installs or requires any browser.
+/// Uses an isolated temporary `--user-data-dir` so an already-open Chrome/Edge window
+/// never hijacks or cancels the headless capture.
 pub async fn capture_thumbnail(
     store: &ConfigStore,
     project_id: &str,
@@ -50,13 +51,21 @@ pub async fn capture_thumbnail(
         return None;
     }
 
-    let out_path = store.thumb_path(project_id);
-    let tmp_path = out_path.with_extension("png.tmp");
-    let screenshot_arg = format!("--screenshot={}", tmp_path.to_string_lossy());
+    let run_id = uuid::Uuid::new_v4().simple().to_string();
+    let work_dir = std::env::temp_dir().join(format!("pfn_hub_snap_{run_id}"));
+    let profile_dir = work_dir.join("profile");
+    let tmp_png = work_dir.join("capture.png");
+    if fs::create_dir_all(&profile_dir).is_err() {
+        return None;
+    }
+
+    let user_data_arg = format!("--user-data-dir={}", profile_dir.to_string_lossy());
+    let screenshot_arg = format!("--screenshot={}", tmp_png.to_string_lossy());
 
     let mut cmd = Command::new(browser);
     cmd.args([
         "--headless=new",
+        &user_data_arg,
         "--disable-gpu",
         "--disable-extensions",
         "--disable-background-networking",
@@ -64,22 +73,30 @@ pub async fn capture_thumbnail(
         "--hide-scrollbars",
         "--no-first-run",
         "--no-default-browser-check",
+        "--virtual-time-budget=3000",
         "--window-size=1280,800",
         &screenshot_arg,
         target_url,
     ]);
     platform::configure_background_command(&mut cmd);
 
-    let result = tokio::time::timeout(Duration::from_secs(10), cmd.output()).await;
-    if let Ok(Ok(output)) = result {
-        if output.status.success() && tmp_path.exists() {
-            if fs::rename(&tmp_path, &out_path).is_err() {
-                let _ = fs::remove_file(&out_path);
-                let _ = fs::rename(&tmp_path, &out_path);
+    let out_path = store.thumb_path(project_id);
+    let result = tokio::time::timeout(Duration::from_secs(14), cmd.output()).await;
+    let captured = match result {
+        Ok(Ok(_)) if tmp_png.exists() => {
+            if fs::metadata(&tmp_png).map(|m| m.len() > 0).unwrap_or(false) {
+                if fs::copy(&tmp_png, &out_path).is_ok() {
+                    read_cached_thumbnail(store, project_id)
+                } else {
+                    None
+                }
+            } else {
+                None
             }
-            return read_cached_thumbnail(store, project_id);
         }
-    }
-    let _ = fs::remove_file(&tmp_path);
-    None
+        _ => None,
+    };
+
+    let _ = fs::remove_dir_all(&work_dir);
+    captured
 }

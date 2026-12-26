@@ -534,23 +534,27 @@ impl ProcessManager {
                     );
                 }
 
-                // Best-effort snapshot once per session after a short settle delay
+                // Best-effort snapshot once per successful capture after a short settle delay
                 // so it does not compete with initial server boot or UI interaction.
                 if became_ready && !live_url.trim().is_empty() {
-                    let should_capture = {
-                        let mut set = mgr.captured_once.lock().await;
-                        set.insert(project_c.id.clone())
+                    let already_captured = {
+                        let set = mgr.captured_once.lock().await;
+                        set.contains(&project_c.id)
                     };
-                    if !should_capture {
+                    if already_captured {
                         return;
                     }
                     tokio::select! {
                         _ = cancel_probe.cancelled() => return,
-                        _ = tokio::time::sleep(Duration::from_millis(2500)) => {}
+                        _ = tokio::time::sleep(Duration::from_millis(2000)) => {}
                     }
                     if let Some(thumb) =
                         thumbnails::capture_thumbnail(&mgr.store, &project_c.id, &live_url).await
                     {
+                        {
+                            let mut set = mgr.captured_once.lock().await;
+                            set.insert(project_c.id.clone());
+                        }
                         let _ = app_c.emit(
                             "project-thumbnail",
                             ProjectThumbnailEvent {

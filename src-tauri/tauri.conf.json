@@ -17,7 +17,8 @@
         "minWidth": 860,
         "minHeight": 560,
         "resizable": true,
-        "center": true
+        "center": true,
+        "additionalBrowserArgs": "--disable-gpu --disable-gpu-compositing --disable-software-rasterizer --renderer-process-limit=1 --js-flags=--max-old-space-size=48 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints"
       }
     ],
     "security": {
